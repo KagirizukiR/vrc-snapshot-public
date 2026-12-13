@@ -20,6 +20,11 @@ jobs:
   fallback:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: data
+    env:
+      RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
       - name: Checkout private data
         uses: actions/checkout@v4
@@ -27,8 +32,7 @@ jobs:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           fetch-depth: 1
-          # snapshot 7.85MBx48の全blob取得を止める(2026-12-14)。
-          # blob:none+inbox snapshot除外で、最新1件だけ次stepで復元。
+          # blob:none+snapshot除外で7.85MBx48全取得停止、最新1件のみ次step復元。
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -37,34 +41,29 @@ jobs:
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - name: Fetch snapshot (fallback)
-        working-directory: data
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: |
           LATEST=$(git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*-fallback\.json$' | sort | tail -n 1 || true)
           if [ -n "$LATEST" ]; then mkdir -p responder/inbox && git show "HEAD:$LATEST" > "$LATEST"; echo "prior: $LATEST"; fi
-          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 responder/scripts/fetch_messages.py --suffix fallback
+          python3 responder/scripts/fetch_messages.py --suffix fallback
       - name: Compute fallback decision
-        working-directory: data
         run: |
           SNAPSHOT=$(ls responder/inbox/snapshot-*-fallback.json | tail -n 1)
           echo "snapshot: $SNAPSHOT"
           echo "SNAPSHOT=$SNAPSHOT" >> "$GITHUB_ENV"
           mkdir -p responder/recent
-          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes recent --output responder/recent/decision.json
+          python3 responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes recent --output responder/recent/decision.json
       - name: Commit fallback snapshot and decision
-        working-directory: data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           MSG="Responder fallback decision [skip ci]"
           add_existing() { for p in "$@"; do [ -e "$p" ] && { git add --sparse "$p" 2>/dev/null || git add -u --sparse "$p" 2>/dev/null || true; } || true; done; }
-          # 旧snapshotはworktreeに無い。HEAD索引から47件残しで削除し
-          # 新規分と合わせて48件に保つ(blob取得なし)。
-          git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*\.json$' | sort | head -n -47 | xargs -r git rm -q --sparse --ignore-unmatch --
-          # 存在しないpathのgit addはpathspec fatalでsnapshot全体を
-          # 落とす(2026-12-13 01:04 read_cursor実測)。存在する分だけ
-          # 機械的にaddし、空dir等はadd -uへ落として無視する。
+          # 旧snapshotはHEAD索引から47件残しでtrim(blob取得なし、新規分と48件)。
+          trim() { git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*\.json$' | sort | head -n -47 | xargs -r git rm -q --sparse --ignore-unmatch --; }
+          trim
+          # 不在pathのgit addはpathspec fatal(2026-12-13実測)のため存在分のみadd。
           add_existing "$SNAPSHOT" responder/recent/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon responder/state/read_cursor.json
           git add -u --sparse responder/inbox
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
@@ -81,10 +80,8 @@ jobs:
               cp responder/state/read_cursor.json /tmp/keep/read_cursor.json || true
               git reset --hard origin/main
               mkdir -p responder/inbox responder/recent
-              # 競合resetでretention削除が失われinboxが単調増加する
-              # (2026-12-12実測48->73件)。snapshot復元前に47件へ
-              # 再trimし、復元分と合わせて48件に保つ。
-              git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*\.json$' | sort | head -n -47 | xargs -r git rm -q --sparse --ignore-unmatch --
+              # 競合resetでtrimが失われ単調増加(2026-12-12実測48->73)するため再trim。
+              trim
               cp /tmp/keep/snapshot-*.json responder/inbox/ || true
               cp /tmp/keep/decision.json responder/recent/decision.json
               mkdir -p responder/state && cp /tmp/keep/read_cursor.json responder/state/read_cursor.json || true
