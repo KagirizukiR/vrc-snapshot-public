@@ -1,4 +1,4 @@
-name: るるフォールバックworkflow
+name: るるフォールバックsnapshot生成workflow
 
 on:
   push:
@@ -32,12 +32,16 @@ jobs:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           fetch-depth: 1
-          # blob:none+snapshot除外で7.85MBx48全取得停止、最新1件のみ次step復元。
+          # 生成専用module pathだけ取得する。全responder checkout
+          # (8448files/33.8MB)を生成周期へ直列化しない。archiveは
+          # 名前だけが終端証拠のため次stepで空placeholder化する。
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            responder/*
-            !responder/inbox/snapshot-*.json
+            responder/config.json
+            responder/scripts/**
+            responder/state/ledger.json
+            responder/state/read_cursor.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - name: Fetch snapshot (fallback)
@@ -46,25 +50,22 @@ jobs:
         run: |
           LATEST=$(git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*-fallback\.json$' | sort | tail -n 1 || true)
           if [ -n "$LATEST" ]; then mkdir -p responder/inbox && git show "HEAD:$LATEST" > "$LATEST"; echo "prior: $LATEST"; fi
+          git ls-tree --name-only HEAD responder/posted responder/failed | python3 -c 'import os,sys; [os.makedirs(os.path.dirname(p),exist_ok=True) or open(p,"a").close() for p in sys.stdin.read().splitlines() if p]'
           python3 responder/scripts/fetch_messages.py --suffix fallback
-      - name: Compute fallback decision
-        run: |
           SNAPSHOT=$(ls responder/inbox/snapshot-*-fallback.json | tail -n 1)
           echo "snapshot: $SNAPSHOT"
           echo "SNAPSHOT=$SNAPSHOT" >> "$GITHUB_ENV"
-          mkdir -p responder/recent
-          python3 responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes recent --output responder/recent/decision.json
-      - name: Commit fallback snapshot and decision
+      - name: Commit fallback snapshot
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          MSG="Responder fallback decision [skip ci]"
+          MSG="Responder fallback snapshot [skip ci]"
           add_existing() { for p in "$@"; do [ -e "$p" ] && { git add --sparse "$p" 2>/dev/null || git add -u --sparse "$p" 2>/dev/null || true; } || true; done; }
           # 旧snapshotはHEAD索引から47件残しでtrim(blob取得なし、新規分と48件)。
           trim() { git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*\.json$' | sort | head -n -47 | xargs -r git rm -q --sparse --ignore-unmatch --; }
           trim
           # 不在pathのgit addはpathspec fatal(2026-12-13実測)のため存在分のみadd。
-          add_existing "$SNAPSHOT" responder/recent/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon responder/state/read_cursor.json
+          add_existing "$SNAPSHOT" responder/state/read_cursor.json
           git add -u --sparse responder/inbox
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
           git commit -m "$MSG"
@@ -76,17 +77,15 @@ jobs:
               git rebase --abort || true
               rm -rf /tmp/keep && mkdir /tmp/keep
               cp "$SNAPSHOT" /tmp/keep/ || true
-              cp responder/recent/decision.json /tmp/keep/decision.json
               cp responder/state/read_cursor.json /tmp/keep/read_cursor.json || true
               git reset --hard origin/main
-              mkdir -p responder/inbox responder/recent
+              mkdir -p responder/inbox
               # 競合resetでtrimが失われ単調増加(2026-12-12実測48->73)するため再trim。
               trim
               cp /tmp/keep/snapshot-*.json responder/inbox/ || true
-              cp /tmp/keep/decision.json responder/recent/decision.json
               mkdir -p responder/state && cp /tmp/keep/read_cursor.json responder/state/read_cursor.json || true
               git add -u --sparse responder/inbox
-              add_existing "$SNAPSHOT" responder/recent/decision.json responder/state/read_cursor.json
+              add_existing "$SNAPSHOT" responder/state/read_cursor.json
               git diff --cached --quiet || git commit -m "$MSG"
             fi
             sleep 1
