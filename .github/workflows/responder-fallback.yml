@@ -50,7 +50,7 @@ jobs:
         run: |
           LATEST=$(git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*-fallback\.json$' | sort | tail -n 1 || true)
           if [ -n "$LATEST" ]; then mkdir -p responder/inbox && git show "HEAD:$LATEST" > "$LATEST"; echo "prior: $LATEST"; fi
-          git ls-tree --name-only HEAD responder/posted responder/failed | python3 -c 'import os,sys; [os.makedirs(os.path.dirname(p),exist_ok=True) or open(p,"a").close() for p in sys.stdin.read().splitlines() if p]'
+          git ls-tree --name-only HEAD responder/posted/ responder/failed/ | python3 -c 'import os,sys; [os.makedirs(os.path.dirname(p),exist_ok=True) or open(p,"a").close() for p in sys.stdin.read().splitlines() if p]'
           python3 responder/scripts/fetch_messages.py --suffix fallback
           SNAPSHOT=$(ls responder/inbox/snapshot-*-fallback.json | tail -n 1)
           echo "snapshot: $SNAPSHOT"
@@ -60,6 +60,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           MSG="Responder fallback snapshot [skip ci]"
+          rm -rf responder/posted responder/failed
           add_existing() { for p in "$@"; do [ -e "$p" ] && { git add --sparse "$p" 2>/dev/null || git add -u --sparse "$p" 2>/dev/null || true; } || true; done; }
           # 旧snapshotはHEAD索引から47件残しでtrim(blob取得なし、新規分と48件)。
           trim() { git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*\.json$' | sort | head -n -47 | xargs -r git rm -q --sparse --ignore-unmatch --; }
@@ -83,7 +84,17 @@ jobs:
               # 競合resetでtrimが失われ単調増加(2026-12-12実測48->73)するため再trim。
               trim
               cp /tmp/keep/snapshot-*.json responder/inbox/ || true
-              mkdir -p responder/state && cp /tmp/keep/read_cursor.json responder/state/read_cursor.json || true
+              mkdir -p responder/state
+              python3 - <<'PYEOF'
+          import json,sys
+          sys.path.insert(0,"responder/scripts")
+          import read_cursor
+          def load(p):
+              try:
+                  d=json.load(open(p)); return d.get("channels") or d
+              except Exception: return {}
+          read_cursor.save(".", read_cursor.merge(load("responder/state/read_cursor.json"), load("/tmp/keep/read_cursor.json")))
+          PYEOF
               git add -u --sparse responder/inbox
               add_existing "$SNAPSHOT" responder/state/read_cursor.json
               git diff --cached --quiet || git commit -m "$MSG"

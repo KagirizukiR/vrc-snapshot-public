@@ -43,25 +43,30 @@ jobs:
             responder/state/ledger.json
             responder/state/emotion.json
             responder/state/vocabulary_usage.json
-            responder/permanent/vocabulary.md
-            responder/permanent/vocabulary/**
+            responder/permanent/**
             responder/knowledge/dengon/**
+            responder/logarchive/dengon/**
             responder/outbox/**
             responder/recent/decision.json
             responder/periodic/decision.json
             responder/longterm/decision.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-      - name: Compute fallback decision
+      - name: Compute and commit fallback decision
         run: |
-          LATEST=$(git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*-fallback\.json$' | sort | tail -n 1 || true)
-          if [ -z "$LATEST" ]; then echo "no fallback snapshot"; exit 0; fi
-          mkdir -p responder/inbox && git show "HEAD:$LATEST" > "$LATEST"
-          echo "snapshot: $LATEST"
-          # archiveは名前が終端証拠。posted本文はsnapshot内bot返信の
-          # 参照分だけ復元し、5193件全checkoutを避ける。
-          git ls-tree --name-only HEAD responder/posted responder/failed | python3 -c 'import os,sys; [os.makedirs(os.path.dirname(p),exist_ok=True) or open(p,"a").close() for p in sys.stdin.read().splitlines() if p]'
-          python3 - "$LATEST" <<'PY'
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          MSG="Responder fallback decision [skip ci]"
+          add_existing() { for p in "$@"; do [ -e "$p" ] && { git add --sparse "$p" 2>/dev/null || git add -u --sparse "$p" 2>/dev/null || true; } || true; done; }
+          # 競合時は古いledger/outbox/伝言を被せ直さない。origin最新
+          # snapshot+台帳で再計算する(冪等・exactly-once維持)。
+          for attempt in 1 2 3 4 5 6 7 8; do
+            LATEST=$(git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*-fallback\.json$' | sort | tail -n 1 || true)
+            if [ -z "$LATEST" ]; then echo "no fallback snapshot"; exit 0; fi
+            mkdir -p responder/inbox && git show "HEAD:$LATEST" > "$LATEST"
+            echo "snapshot: $LATEST"
+            git ls-tree --name-only HEAD responder/posted/ responder/failed/ | python3 -c 'import os,sys; [os.makedirs(os.path.dirname(p),exist_ok=True) or open(p,"a").close() for p in sys.stdin.read().splitlines() if p]'
+            python3 - "$LATEST" <<'PY'
           import json,subprocess,sys
           snap=json.load(open(sys.argv[1],encoding="utf-8"))
           bot=str(snap.get("bot_application_id") or "")
@@ -72,36 +77,15 @@ jobs:
               if out.returncode==0:
                   open(path,"wb").write(out.stdout)
           PY
-          mkdir -p responder/recent
-          python3 responder/scripts/recent_decision.py --snapshot "$LATEST" --modes recent --output responder/recent/decision.json
-      - name: Commit fallback decision
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          MSG="Responder fallback decision [skip ci]"
-          add_existing() { for p in "$@"; do [ -e "$p" ] && { git add --sparse "$p" 2>/dev/null || git add -u --sparse "$p" 2>/dev/null || true; } || true; done; }
-          add_existing responder/recent/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon
-          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
-          git commit -m "$MSG"
-          for attempt in 1 2 3 4 5 6 7 8; do
-            if git push origin HEAD:main; then break; fi
+            mkdir -p responder/recent
+            python3 responder/scripts/recent_decision.py --snapshot "$LATEST" --modes recent --output responder/recent/decision.json
+            rm -rf responder/posted responder/failed
+            add_existing responder/recent/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon
+            if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+            git commit -m "$MSG"
+            if git push origin HEAD:main; then exit 0; fi
             if [ "$attempt" = 8 ]; then echo "commit-back push failed" >&2; exit 1; fi
             git fetch origin main
-            if ! git rebase origin/main; then
-              git rebase --abort || true
-              rm -rf /tmp/keep && mkdir /tmp/keep
-              cp responder/recent/decision.json /tmp/keep/decision.json || true
-              cp responder/state/ledger.json /tmp/keep/ledger.json || true
-              cp -a responder/outbox /tmp/keep/outbox || true
-              cp -a responder/knowledge/dengon /tmp/keep/dengon || true
-              git reset --hard origin/main
-              mkdir -p responder/recent responder/state responder/knowledge
-              cp /tmp/keep/decision.json responder/recent/decision.json || true
-              cp /tmp/keep/ledger.json responder/state/ledger.json || true
-              rm -rf responder/outbox && cp -a /tmp/keep/outbox responder/outbox || true
-              rm -rf responder/knowledge/dengon && cp -a /tmp/keep/dengon responder/knowledge/dengon || true
-              add_existing responder/recent/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon
-              git diff --cached --quiet || git commit -m "$MSG"
-            fi
+            git reset --hard origin/main
             sleep 1
           done
