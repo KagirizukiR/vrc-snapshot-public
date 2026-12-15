@@ -12,9 +12,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: responder-fallback
-  cancel-in-progress: false
+# concurrency単列なし: 要求約20秒間隔に対し単列生成median118秒
+# (2026-12-16実測、最小18秒)で生成周期がrun時間に律速されたため
+# 並列生成する。commit-back競合はpush retry/rebase/read_cursor mergeで吸収。
 
 jobs:
   fallback:
