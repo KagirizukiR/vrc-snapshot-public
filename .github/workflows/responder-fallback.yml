@@ -1,4 +1,7 @@
 name: るるフォールバックsnapshot生成workflow
+# decisionはここでは行わない。同一trigger並行起動は生成中
+# snapshotを見られず1周期古くなるため、VM側fallback_decisionが
+# snapshot着地を起点に着地実物へ判定する(専用checkoutも廃止)。
 
 on:
   push:
