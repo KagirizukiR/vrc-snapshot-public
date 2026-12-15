@@ -14,7 +14,7 @@ permissions:
 
 # concurrency単列なし: 要求約20秒間隔に対し単列生成median118秒
 # (2026-12-16実測、最小18秒)で生成周期がrun時間に律速されたため
-# 並列生成する。commit-back競合はpush retry/rebase/read_cursor mergeで吸収。
+# 並列生成する。commit-backはtip tree集合演算で競合自体を無くす(snapshot_commit_back)。
 
 jobs:
   fallback:
@@ -59,45 +59,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          MSG="Responder fallback snapshot [skip ci]"
-          rm -rf responder/posted responder/failed
-          add_existing() { for p in "$@"; do [ -e "$p" ] && { git add --sparse "$p" 2>/dev/null || git add -u --sparse "$p" 2>/dev/null || true; } || true; done; }
-          # 旧snapshotはHEAD索引から47件残しでtrim(blob取得なし、新規分と48件)。
-          trim() { git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*\.json$' | sort | head -n -47 | xargs -r git rm -q --sparse --ignore-unmatch --; }
-          trim
-          # 不在pathのgit addはpathspec fatal(2026-12-13実測)のため存在分のみadd。
-          add_existing "$SNAPSHOT" responder/state/read_cursor.json
-          git add -u --sparse responder/inbox
-          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
-          git commit -m "$MSG"
-          for attempt in 1 2 3 4 5 6 7 8; do
-            if git push origin HEAD:main; then break; fi
-            if [ "$attempt" = 8 ]; then echo "commit-back push failed" >&2; exit 1; fi
-            git fetch origin main
-            if ! git rebase origin/main; then
-              git rebase --abort || true
-              rm -rf /tmp/keep && mkdir /tmp/keep
-              cp "$SNAPSHOT" /tmp/keep/ || true
-              cp responder/state/read_cursor.json /tmp/keep/read_cursor.json || true
-              git reset --hard origin/main
-              mkdir -p responder/inbox
-              # 競合resetでtrimが失われ単調増加(2026-12-12実測48->73)するため再trim。
-              trim
-              cp /tmp/keep/snapshot-*.json responder/inbox/ || true
-              mkdir -p responder/state
-              python3 - <<'PYEOF'
-          import json,sys
-          sys.path.insert(0,"responder/scripts")
-          import read_cursor
-          def load(p):
-              try:
-                  d=json.load(open(p)); return d.get("channels") or d
-              except Exception: return {}
-          read_cursor.save(".", read_cursor.merge(load("responder/state/read_cursor.json"), load("/tmp/keep/read_cursor.json")))
-          PYEOF
-              git add -u --sparse responder/inbox
-              add_existing "$SNAPSHOT" responder/state/read_cursor.json
-              git diff --cached --quiet || git commit -m "$MSG"
-            fi
-            sleep 1
-          done
+          # commit-backはsnapshot_commit_back単一所有。tip treeへの
+          # 集合演算(plumbing)で構築しrebase競合を構造上無くす。
+          # trim(保持48件)・read_cursor単調merge・jitter retryも同module。
+          python3 responder/scripts/snapshot_commit_back.py --snapshot "$SNAPSHOT"
