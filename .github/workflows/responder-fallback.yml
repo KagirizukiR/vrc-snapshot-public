@@ -28,21 +28,34 @@ jobs:
         working-directory: data
     env:
       RESPONDER_REPO: ${{ github.workspace }}/data
+      RURU_CODE_ROOT: ${{ github.workspace }}/code
+      RURU_DATA_ROOT: ${{ github.workspace }}/data
     steps:
-      - name: Checkout private data
+      - name: Checkout private B code
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-ruru-private
+          ref: main
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            responder/scripts/**
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: Checkout private A data
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           fetch-depth: 1
-          # 生成専用module pathだけ取得する。全responder checkout
+          # 生成専用data pathだけ取得する。全responder checkout
           # (8448files/33.8MB)を生成周期へ直列化しない。archiveは
           # 名前だけが終端証拠のため次stepで空placeholder化する。
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             responder/config.json
-            responder/scripts/**
             responder/state/ledger.json
             responder/state/read_cursor.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
@@ -54,7 +67,7 @@ jobs:
           LATEST=$(git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*-fallback\.json$' | sort | tail -n 1 || true)
           if [ -n "$LATEST" ]; then mkdir -p responder/inbox && git show "HEAD:$LATEST" > "$LATEST"; echo "prior: $LATEST"; fi
           git ls-tree --name-only HEAD responder/posted/ responder/failed/ | python3 -c 'import os,sys; [os.makedirs(os.path.dirname(p),exist_ok=True) or open(p,"a").close() for p in sys.stdin.read().splitlines() if p]'
-          python3 responder/scripts/fetch_messages.py --suffix fallback
+          python3 $RURU_CODE_ROOT/responder/scripts/fetch_messages.py --suffix fallback
           SNAPSHOT=$(ls responder/inbox/snapshot-*-fallback.json | tail -n 1)
           echo "snapshot: $SNAPSHOT"
           echo "SNAPSHOT=$SNAPSHOT" >> "$GITHUB_ENV"
@@ -65,4 +78,4 @@ jobs:
           # commit-backはsnapshot_commit_back単一所有。tip treeへの
           # 集合演算(plumbing)で構築しrebase競合を構造上無くす。
           # trim(保持48件)・read_cursor単調merge・jitter retryも同module。
-          python3 responder/scripts/snapshot_commit_back.py --snapshot "$SNAPSHOT"
+          python3 $RURU_CODE_ROOT/responder/scripts/snapshot_commit_back.py --snapshot "$SNAPSHOT"
