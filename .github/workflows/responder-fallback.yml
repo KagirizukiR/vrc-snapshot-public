@@ -63,19 +63,6 @@ jobs:
       - name: Fetch snapshot (fallback)
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: |
-          LATEST=$(git ls-tree --name-only HEAD responder/inbox/ | grep -E 'snapshot-.*-fallback\.json$' | sort | tail -n 1 || true)
-          if [ -n "$LATEST" ]; then mkdir -p responder/inbox && git show "HEAD:$LATEST" > "$LATEST"; echo "prior: $LATEST"; fi
-          git ls-tree --name-only HEAD responder/posted/ responder/failed/ | python3 -c 'import os,sys; [os.makedirs(os.path.dirname(p),exist_ok=True) or open(p,"a").close() for p in sys.stdin.read().splitlines() if p]'
-          python3 $RURU_CODE_ROOT/responder/scripts/fetch_messages.py --suffix fallback
-          SNAPSHOT=$(ls responder/inbox/snapshot-*-fallback.json | tail -n 1)
-          echo "snapshot: $SNAPSHOT"
-          echo "SNAPSHOT=$SNAPSHOT" >> "$GITHUB_ENV"
+        run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py fallback-fetch
       - name: Commit fallback snapshot
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          # commit-backはsnapshot_commit_back単一所有。tip treeへの
-          # 集合演算(plumbing)で構築しrebase競合を構造上無くす。
-          # trim(保持48件)・read_cursor単調merge・jitter retryも同module。
-          python3 $RURU_CODE_ROOT/responder/scripts/snapshot_commit_back.py --snapshot "$SNAPSHOT"
+        run: python3 $RURU_CODE_ROOT/responder/scripts/snapshot_commit_back.py --snapshot "$SNAPSHOT"
