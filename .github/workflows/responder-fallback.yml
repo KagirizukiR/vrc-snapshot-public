@@ -64,5 +64,8 @@ jobs:
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py fallback-fetch
+      # 生成結果契約: unchanged(意味不変・heartbeat期限内)は
+      # prior再提示でcommit-backを起こさず、statusで区別する。
       - name: Commit fallback snapshot
+        if: env.SNAPSHOT_STATUS == 'generated'
         run: python3 $RURU_CODE_ROOT/responder/scripts/snapshot_commit_back.py --snapshot "$SNAPSHOT"
